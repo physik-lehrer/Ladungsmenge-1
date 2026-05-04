@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Physik-Simulation: Elektrische Ladung</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            background-color: #f0f2f5;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+            touch-action: none;
+        }
+        #canvas-container {
+            position: relative;
+            width: 100%;
+            height: calc(100vh - 180px);
+            background: linear-gradient(to bottom, #ffffff, #e5e7eb);
+            cursor: crosshair;
+        }
+        canvas {
+            display: block;
+        }
+        .control-panel {
+            box-shadow: 0 -4px 6px -1px rgba(0, 0, 0, 0.1);
+        }
+        .digital-display-ui {
+            font-family: 'Courier New', Courier, monospace;
+            background-color: #1a202c;
+            color: #48bb78;
+            padding: 10px;
+            border-radius: 4px;
+            border: 2px solid #2d3748;
+            min-width: 200px;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+
+<div class="flex flex-col h-screen">
+    <!-- Header -->
+    <header class="bg-blue-800 text-white p-4">
+        <h1 class="text-xl font-bold">Interaktive Physik: Elektrische Ladung Q</h1>
+        <p class="text-sm opacity-90">Lade die Konduktorkugel und misst die resultierende Ladung Q.</p>
+    </header>
+
+    <!-- Simulation Area -->
+    <div id="canvas-container">
+        <canvas id="simCanvas"></canvas>
+        
+        <!-- Info Overlay -->
+        <div class="absolute top-4 left-4 bg-white/80 p-3 rounded-lg shadow-sm border border-gray-200 pointer-events-none">
+            <h2 class="font-bold text-gray-800 text-sm">Anleitung:</h2>
+            <ul class="text-[10px] text-gray-600 list-disc ml-4">
+                <li>Nutze den Regler unten, um die Konduktorkugel mit Elektronen zu laden.</li>
+                <li>Ziehe die Kugel von oben auf den Teller des Messgeräts.</li>
+                <li>Berühre die Metallplatte, um Q zu bestimmen.</li>
+            </ul>
+        </div>
+    </div>
+
+    <!-- UI / Controls -->
+    <div class="control-panel bg-white p-6 flex flex-wrap items-center justify-between gap-6">
+        <!-- Slider Control -->
+        <div class="flex-1 min-w-[300px]">
+            <label for="electron-slider" class="block text-sm font-medium text-gray-700 mb-2">
+                Anzahl der übertragenen Elektronen (n): <span id="n-val" class="font-bold text-blue-600">0</span>
+            </label>
+            <input type="range" id="electron-slider" min="0" max="100" value="0" 
+                   class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-blue-600">
+            <div class="flex justify-between text-[10px] text-gray-400 mt-1">
+                <span>0 (neutral)</span>
+                <span>50</span>
+                <span>100 (maximal geladen)</span>
+            </div>
+        </div>
+
+        <!-- Meter Interface -->
+        <div class="flex flex-col items-center">
+            <span class="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1">Ladungsmessgerät (Coulombmeter)</span>
+            <div class="digital-display-ui text-2xl" id="charge-display">
+                0.000 nC
+            </div>
+            <div class="text-[10px] text-gray-500 mt-1">Status: <span id="status-text">Bereit</span></div>
+        </div>
+
+        <!-- Reset Button -->
+        <button id="reset-btn" class="bg-red-500 hover:bg-red-600 text-white px-4 py-2 rounded shadow transition-colors font-semibold">
+            Entladen
+        </button>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('simCanvas');
+    const ctx = canvas.getContext('2d');
+    const slider = document.getElementById('electron-slider');
+    const nValDisplay = document.getElementById('n-val');
+    const chargeDisplay = document.getElementById('charge-display');
+    const statusText = document.getElementById('status-text');
+    const resetBtn = document.getElementById('reset-btn');
+
+    const E_CHARGE = 1.602176634e-19; 
+
+    let state = {
+        n: 0,
+        sphere: {
+            x: 200,
+            y: 0, 
+            radius: 55,
+            isDragging: false,
+            offsetX: 0,
+            offsetY: 0
+        },
+        meter: {
+            x: 0, 
+            y: 0,
+            width: 220,
+            height: 160,
+            sensorX: 0,
+            sensorY: 0,
+            sensorWidth: 70
+        },
+        electrons: [],
+        isMeasured: false,
+        displayVal: "000"
+    };
+
+    function init() {
+        resize();
+        window.addEventListener('resize', resize);
+        
+        canvas.addEventListener('mousedown', startDrag);
+        canvas.addEventListener('mousemove', drag);
+        canvas.addEventListener('mouseup', endDrag);
+        canvas.addEventListener('mouseleave', endDrag);
+        
+        canvas.addEventListener('touchstart', (e) => startDrag(e.touches[0]), {passive: false});
+        canvas.addEventListener('touchmove', (e) => drag(e.touches[0]), {passive: false});
+        canvas.addEventListener('touchend', endDrag);
+
+        slider.addEventListener('input', updateElectrons);
+        resetBtn.addEventListener('click', resetSimulation);
+
+        updateElectrons();
+        requestAnimationFrame(animate);
+    }
+
+    function resize() {
+        canvas.width = canvas.parentElement.clientWidth;
+        canvas.height = canvas.parentElement.clientHeight;
+        
+        if (state.sphere.y === 0) {
+            state.sphere.x = canvas.width * 0.25;
+            state.sphere.y = canvas.height * 0.5;
+        }
+
+        state.meter.x = canvas.width * 0.75 - state.meter.width / 2;
+        state.meter.y = canvas.height * 0.65 - state.meter.height / 2;
+        state.meter.sensorX = state.meter.x + state.meter.width * 0.8;
+        state.meter.sensorY = state.meter.y - 15;
+    }
+
+    function updateElectrons() {
+        state.n = parseInt(slider.value);
+        nValDisplay.textContent = state.n;
+        
+        state.electrons = [];
+        for (let i = 0; i < state.n; i++) {
+            const angle = (i * 137.5) * (Math.PI / 180); 
+            const r = (state.sphere.radius - 8) * Math.sqrt((i + 0.5) / 100); 
+            state.electrons.push({
+                relX: Math.cos(angle) * r,
+                relY: Math.sin(angle) * r
+            });
+        }
+        
+        if (checkCollision()) {
+            performMeasurement();
+        } else {
+            state.isMeasured = false;
+            state.displayVal = "000";
+            statusText.textContent = "Bereit";
+            chargeDisplay.textContent = "0.000 nC";
+            chargeDisplay.style.color = "#48bb78";
+        }
+    }
+
+    function resetSimulation() {
+        slider.value = 0;
+        state.sphere.x = canvas.width * 0.25;
+        state.sphere.y = canvas.height * 0.5;
+        updateElectrons();
+    }
+
+    function startDrag(e) {
+        const rect = canvas.getBoundingClientRect();
+        const mouseX = e.clientX - rect.left;
+        const mouseY = e.clientY - rect.top;
+
+        const dist = Math.hypot(mouseX - state.sphere.x, mouseY - state.sphere.y);
+        if (dist < state.sphere.radius) {
+            state.sphere.isDragging = true;
+            state.sphere.offsetX = mouseX - state.sphere.x;
+            state.sphere.offsetY = mouseY - state.sphere.y;
+        }
+    }
+
+    function drag(e) {
+        if (!state.sphere.isDragging) return;
+        
+        const rect = canvas.getBoundingClientRect();
+        state.sphere.x = e.clientX - rect.left - state.sphere.offsetX;
+        state.sphere.y = e.clientY - rect.top - state.sphere.offsetY;
+
+        state.sphere.x = Math.max(state.sphere.radius, Math.min(canvas.width - state.sphere.radius, state.sphere.x));
+        state.sphere.y = Math.max(state.sphere.radius, Math.min(canvas.height - state.sphere.radius, state.sphere.y));
+
+        if (checkCollision()) {
+            performMeasurement();
+        } else {
+            state.isMeasured = false;
+            state.displayVal = "---";
+            statusText.textContent = "Bewegen...";
+            chargeDisplay.textContent = "---";
+        }
+    }
+
+    function endDrag() {
+        state.sphere.isDragging = false;
+    }
+
+    function checkCollision() {
+        // Kollision mit der Sensorplatte (Kugel muss von oben kommen)
+        const inX = state.sphere.x > state.meter.sensorX - state.meter.sensorWidth/2 - 10 &&
+                    state.sphere.x < state.meter.sensorX + state.meter.sensorWidth/2 + 10;
+        
+        // Die Kugel berührt den Teller, wenn ihr tiefster Punkt (y + radius) nahe an der Tellerhöhe (sensorY) ist
+        const touchesPlate = Math.abs((state.sphere.y + state.sphere.radius) - state.meter.sensorY) < 15;
+        
+        return inX && touchesPlate;
+    }
+
+    function performMeasurement() {
+        state.isMeasured = true;
+        const totalCharge = state.n * E_CHARGE;
+        const nC = totalCharge * 1e9;
+        
+        const sign = nC > 0 || state.n > 0 ? "-" : " ";
+        const absVal = Math.round(nC * 1000) / 1000;
+        
+        state.displayVal = sign + absVal.toFixed(0).padStart(3, '0');
+        chargeDisplay.textContent = (state.n > 0 ? "-" : "") + nC.toFixed(12) + " nC";
+        chargeDisplay.style.color = "#63b3ed";
+        statusText.textContent = "Messung aktiv";
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        const m = state.meter;
+        
+        // Gehäuse
+        ctx.fillStyle = "#f6ad55"; 
+        ctx.strokeStyle = "#dd6b20";
+        ctx.lineWidth = 2;
+        
+        ctx.beginPath();
+        ctx.moveTo(m.x, m.y + 30); 
+        ctx.lineTo(m.x + m.width, m.y + 30); 
+        ctx.lineTo(m.x + m.width + 20, m.y + m.height); 
+        ctx.lineTo(m.x - 20, m.y + m.height); 
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = "#ed8936";
+        ctx.beginPath();
+        ctx.moveTo(m.x, m.y + 30);
+        ctx.lineTo(m.x + 20, m.y);
+        ctx.lineTo(m.x + m.width + 20, m.y);
+        ctx.lineTo(m.x + m.width, m.y + 30);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Sensor
+        ctx.fillStyle = "#c53030"; 
+        ctx.fillRect(m.sensorX - 10, m.sensorY, 20, 15);
+        
+        ctx.fillStyle = "#cbd5e0"; 
+        ctx.beginPath();
+        ctx.ellipse(m.sensorX, m.sensorY, m.sensorWidth/2, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#718096";
+        ctx.stroke();
+
+        // Reset Button
+        ctx.fillStyle = "#e53e3e";
+        ctx.beginPath();
+        ctx.arc(m.x + 40, m.y + 15, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "white";
+        ctx.font = "8px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText("reset", m.x + 40, m.y + 35);
+
+        // LCD Display
+        ctx.fillStyle = "#a0aec0"; 
+        ctx.fillRect(m.x + 30, m.y + 50, m.width - 60, 60);
+        ctx.strokeStyle = "#4a5568";
+        ctx.strokeRect(m.x + 30, m.y + 50, m.width - 60, 60);
+
+        ctx.fillStyle = "#1a202c";
+        ctx.font = "bold 24px 'Courier New'";
+        ctx.textAlign = "center";
+        ctx.fillText(state.displayVal, m.x + m.width/2 - 10, m.y + 90);
+        ctx.font = "bold 14px Arial";
+        ctx.fillText("nC", m.x + m.width - 50, m.y + 90);
+
+        ctx.fillStyle = "#2d3748";
+        ctx.font = "bold 10px Arial";
+        ctx.fillText("COULOMB-METER", m.x + m.width/2, m.y + 125);
+
+        // Halterung (Standfuß)
+        ctx.strokeStyle = "#cbd5e0";
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(state.sphere.x, state.sphere.y + state.sphere.radius);
+        ctx.lineTo(state.sphere.x, canvas.height);
+        ctx.stroke();
+
+        // Konduktorkugel
+        const sphereGrad = ctx.createRadialGradient(
+            state.sphere.x - 15, state.sphere.y - 15, 5,
+            state.sphere.x, state.sphere.y, state.sphere.radius
+        );
+        sphereGrad.addColorStop(0, "#ffffff");
+        sphereGrad.addColorStop(1, "#94a3b8");
+
+        ctx.shadowBlur = state.sphere.isDragging ? 15 : 0;
+        ctx.shadowColor = "rgba(0,0,0,0.2)";
+        ctx.fillStyle = sphereGrad;
+        ctx.beginPath();
+        ctx.arc(state.sphere.x, state.sphere.y, state.sphere.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+
+        // Elektronen
+        state.electrons.forEach(e => {
+            ctx.fillStyle = "#2563eb"; 
+            ctx.beginPath();
+            ctx.arc(state.sphere.x + e.relX, state.sphere.y + e.relY, 3.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = "white";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(state.sphere.x + e.relX - 1.5, state.sphere.y + e.relY);
+            ctx.lineTo(state.sphere.x + e.relX + 1.5, state.sphere.y + e.relY);
+            ctx.stroke();
+        });
+
+        // Hinweistext auf dem Canvas
+        if (!state.sphere.isDragging && !state.isMeasured) {
+            ctx.fillStyle = "#718096";
+            ctx.font = "bold 11px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText("Kugel von oben auf den Teller führen", state.sphere.x, state.sphere.y - state.sphere.radius - 15);
+        }
+    }
+
+    function animate() {
+        draw();
+        requestAnimationFrame(animate);
+    }
+
+    init();
+</script>
+
+</body>
+</html>
